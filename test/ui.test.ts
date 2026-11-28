@@ -2,7 +2,7 @@ import { after, before, describe, test } from 'node:test';
 import assert from 'node:assert/strict';
 import { Browser, chromePath } from './browser.js';
 import { boot, type Running } from './cli-harness.js';
-import { fakeClaude, fakeCodex, isolatedPath, makeRepo, tempDir } from './helpers.js';
+import { fakeClaude, fakeCodex, git, isolatedPath, makeRepo, readCalls, tempDir, write } from './helpers.js';
 
 /** The rendered sentences on the page (the focusable view spans). */
 const SENTENCES = `[...document.querySelectorAll('main p > span[tabindex="0"]')]`;
@@ -548,6 +548,74 @@ describe('an agent that is not logged in (real repo)', { skip: chromePath ? fals
       );
       assert.equal(await page.eval<string>(`document.querySelector('[data-view=sync] button[data-agent=claude]').textContent`), 'Run with Claude');
       assert.doesNotMatch(await page.eval<string>(`document.querySelector('[data-view=sync]').innerText`), /not logged in/, 'no banner: the title says it');
+    } finally {
+      await page.close();
+      await server.stop();
+    }
+  });
+});
+
+describe('Commit Mode on the default branch (real repo)', { skip: chromePath ? false : 'no Chrome/Chromium found' }, () => {
+  test('the title is the latest commit; the switcher toggles freely and only Regenerate loads a new spec', async () => {
+    const repo = makeRepo();
+    git(repo, 'checkout', '-q', 'main');
+    write(repo, 'src/util.js', 'export const id = (x) => x;\nexport const two = () => 2;\n');
+    git(repo, 'commit', '-qam', 'Add wallet-to-wallet transfers');
+    write(repo, 'src/app.js', 'export function add(a, b) {\n  return b + a;\n}\n');
+    const head = git(repo, 'rev-parse', '--short=7', 'HEAD').trim();
+    const spec = {
+      sections: [{ title: 'Addition', clauses: [{ id: 's1-c1', text: 'Exports a second helper.', anchors: [{ file: 'src/util.js', startLine: 2, endLine: 2 }], riskFlag: null }] }],
+      commentMap: [],
+    };
+    const { binDir, logFile } = fakeClaude(spec);
+    const server = await boot([], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: isolatedPath(binDir) } });
+    const page = await Browser.launch();
+    const specCalls = (): number => readCalls(logFile).filter((c) => c.args.includes('--json-schema')).length;
+    const trigger = `document.querySelector('header button[aria-haspopup=dialog]')`;
+    const dialog = `document.querySelector('[role=dialog]')`;
+    const rows = `[...document.querySelectorAll('[role=dialog] [role=checkbox]')]`;
+    const regenerate = `[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent.startsWith('Regenerate spec'))`;
+    try {
+      await page.goto(server.url);
+      await page.waitFor(`${SENTENCES}.length > 0`);
+      assert.equal(await page.eval<string>(`${trigger}.textContent`), `Add wallet-to-wallet transfers${head}▾`);
+      assert.match(await page.eval<string>(`document.querySelector('main').innerText`), new RegExp(`Behavioral spec of ${head} on main\\.`));
+
+      await page.clickEl(trigger);
+      await page.waitFor(`${rows}.length === 3`);
+      const labels = await page.eval<string[]>(`${rows}.map((r) => r.innerText.replace('✓', '').replace(/\\s+/g, ' ').trim())`);
+      assert.match(labels[0]!, /^Working tree \(uncommitted\) 1 file$/);
+      assert.match(labels[1]!, new RegExp(`^${head} Add wallet-to-wallet transfers (just now|\\d+m ago)$`));
+      assert.deepEqual(await page.eval<string[]>(`${rows}.map((r) => r.getAttribute('aria-checked'))`), ['false', 'true', 'false']);
+      assert.equal(await page.eval<boolean>(`${regenerate}.disabled`), true, 'the loaded pick: nothing to regenerate');
+      assert.equal(await page.eval<string>(`${dialog}.innerText.includes('1 selected')`), true);
+      assert.equal(await page.eval<string>(`getComputedStyle(${dialog}).boxShadow`), 'none');
+
+      // Toggle freely: no model call. Nothing selected disables the button too.
+      await page.clickEl(`${rows}[1]`);
+      assert.equal(await page.eval<boolean>(`${regenerate}.disabled`), true, 'nothing selected');
+      await page.clickEl(`${rows}[0]`);
+      await page.clickEl(`${rows}[1]`);
+      assert.equal(await page.eval<string>(`${regenerate}.textContent`), 'Regenerate spec (2 selected)');
+      assert.equal(await page.eval<boolean>(`${regenerate}.disabled`), false);
+      assert.equal(specCalls(), 1, 'toggling never calls the model');
+
+      // Reset goes back to what's loaded; Escape closes without changing the spec.
+      await page.clickEl(`[...document.querySelectorAll('[role=dialog] button')].find((b) => b.textContent === 'Reset')`);
+      assert.deepEqual(await page.eval<string[]>(`${rows}.map((r) => r.getAttribute('aria-checked'))`), ['false', 'true', 'false']);
+      await page.key('Escape');
+      await page.waitFor(`!${dialog}`);
+      assert.equal(await page.eval<boolean>(`document.activeElement === ${trigger}`), true);
+
+      // Pick HEAD + working tree, regenerate: one model call, a new title, and the popover closes.
+      await page.clickEl(trigger);
+      await page.waitFor(`${rows}.length === 3`);
+      await page.clickEl(`${rows}[0]`);
+      await page.clickEl(regenerate);
+      await page.waitFor(`!${dialog}`);
+      await page.waitFor(`${trigger}.textContent.startsWith('1 commit + working tree')`);
+      await page.waitFor(`${SENTENCES}.length > 0 && document.querySelector('main').innerText.includes('and the working tree on main')`);
+      assert.equal(specCalls(), 2);
     } finally {
       await page.close();
       await server.stop();

@@ -56,6 +56,7 @@ const SpecDocumentSchema: z.ZodType<SpecDocument> = z.object({
       }),
     )
     .optional(),
+  selection: z.object({ commits: z.array(z.string()), workingTree: z.boolean() }).optional(),
 });
 
 export const SyncRequestSchema: z.ZodType<SyncRequest> = z.object({
@@ -76,6 +77,8 @@ const LoadTargetSchema: z.ZodType<LoadTarget> = z.discriminatedUnion('kind', [
   z.object({ kind: z.literal('local') }),
   z.object({ kind: z.literal('current') }),
   z.object({ kind: z.literal('pr'), number: z.number().int().positive() }),
+  // Full hex SHAs only: they end up as git arguments (and must be in the branch's recent history).
+  z.object({ kind: z.literal('commits'), commits: z.array(z.string().regex(/^[0-9a-f]{40}([0-9a-f]{24})?$/)).max(20), workingTree: z.boolean() }),
 ]);
 
 export const LoadRequestSchema = z.object({ target: LoadTargetSchema });

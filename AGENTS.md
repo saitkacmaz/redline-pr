@@ -61,6 +61,9 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
   - A note, a thread, or an expanded reply must never change the height of the prose or open a gap between sentences. `test/layout.test.ts` and the UI tests guard this. Keep them passing.
 - **Paths.** Every file path (anchors, peeks, margin, Sync) renders through `PathLabel`: the directory in `faint`, the file name and lines in the surrounding color. The full path is always shown, never shortened.
 - **Files list.** "N files" in the top bar opens a flat popover: the diff's files indented by directory (single-child directories folded into one line), with `+N`/`-N` counts. Picking a file scrolls to the first sentence about it, unfolding its section if needed. Files no sentence points at are muted and not clickable.
+- **Commit Mode.** On the default branch with no PR, the title is the loaded commit's subject with its short SHA in muted mono (or "3 commits", "2 commits + working tree"), and it opens a commit switcher instead of the PR list.
+  - The switcher is a popover like the others: an optional **Working tree (uncommitted)** row above a hairline, then the branch's last 20 first-parent commits, each a whole-row toggle with a hairline check box, mono short SHA, subject, and muted relative time. A footer holds **Reset** (or "N selected") and a solid **Regenerate spec** button, disabled with nothing selected or when the selection is what's loaded.
+  - **Toggling never calls the model.** Only an explicit Regenerate does: no debounce, no auto-load.
 - **Folding.** A section heading is a button (`aria-expanded`) that folds its sentences into a one-line summary ("5 sentences · 1 edit · 2 comments"). Folded content stays mounted with `hidden`, so edits and replies survive and still reach Sync; its margin notes leave the solver. Fold state is per spec and resets when the spec changes.
 - **Spacing.** 20px between sentences and 36px between sections.
 - **Run buttons.** The Sync view always shows **Run with Claude** and **Run with Codex** side by side, as plain words with no logos or icons.
@@ -108,6 +111,11 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
    - GitHub is optional. A repo with no remote, a remote on GitLab, Bitbucket or a private server, or a machine with no `gh` (or a logged-out one) must boot, load the local branch diff, and say in one muted sentence why there are no PRs.
    - No crash, no red banner, no raw `gh` stderr in the page. See `githubAccess` and `NotOnGitHubError` in `server/github.ts`.
    - The base branch is resolved in this order: `--base`, then the PR's base, then `origin/HEAD`, then `main`, then `master`, then `develop`. If none exists, show a calm empty state that suggests `--base`.
+   - **Commit Mode.** When the branch checked out *is* the base branch and there's no PR (trunk-based work), redline reads commits instead of an empty branch diff: HEAD alone on launch, then whatever commits and/or uncommitted work the user picks.
+     - Diffs come from plumbing only (`rev-list`, `diff-tree`, `diff-index`; never `git show` or porcelain `git diff`), built in `planSelection` in `server/git.ts`.
+     - A contiguous run of commits is one net diff from the oldest one's parent (the empty tree for the root commit), carried on to the working tree when it ends at HEAD and the working tree is picked. Commits with gaps are diffed one by one, oldest first.
+     - Only full SHAs from the branch's recent history are accepted.
+     - After a successful Run, the next read includes the working tree, since the edits are uncommitted.
 5. **Comment handling is deterministic.**
    - Resolved and outdated review threads are filtered by GitHub's own flags (GraphQL `reviewThreads`), never by a model. They appear in neither the margin nor the prompt.
    - Each open thread is one margin item.

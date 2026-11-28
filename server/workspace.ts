@@ -1,5 +1,8 @@
+import { selectionSummary } from '../shared/commits.js';
 import type {
   AgentName,
+  CommitListResponse,
+  CommitSelection,
   ProviderStatuses,
   HiddenThread,
   LoadTarget,
@@ -17,7 +20,19 @@ import type {
 import type { ActivityBus, Tracker } from './activity.js';
 import { demoDocument, demoFiles } from './demo.js';
 import { fileStats, parseUnifiedDiff } from './diff.js';
-import { currentBranch, diffAgainst, hasCommit, headCommit, isAncestor, isExcludedPath, NoBaseBranchError, resolveBaseRef } from './git.js';
+import {
+  currentBranch,
+  diffAgainst,
+  diffSelection,
+  hasCommit,
+  headCommit,
+  isAncestor,
+  isExcludedPath,
+  NoBaseBranchError,
+  recentCommits,
+  resolveBaseRef,
+  workingTreeFileCount,
+} from './git.js';
 import {
   fetchComments,
   findPullRequest,
@@ -83,6 +98,8 @@ export class Workspace {
   /** A real run succeeded against this spec id, so its CURRENT -> REQUIRED pairs are stale. */
   private appliedTo: string | null = null;
   private branch = '';
+  /** The last load was on the default branch with no PR, so it read commits, not a branch diff. */
+  private commitMode = false;
   private providers: ProviderStatuses;
 
   constructor(private readonly opts: WorkspaceOptions) {
@@ -113,6 +130,7 @@ export class Workspace {
       artifactDir: this.opts.artifactDir,
       activeAgent: this.opts.agent,
       providers: this.providers,
+      commitMode: this.commitMode,
     };
   }
 
@@ -141,6 +159,7 @@ export class Workspace {
     if (this.opts.demo) return 'demo PR';
     if (target.kind === 'pr') return `PR #${target.number}`;
     if (target.kind === 'local') return 'local changes';
+    if (target.kind === 'commits') return selectionSummary(target).toLowerCase();
     return 'this branch';
   }
 
@@ -201,6 +220,8 @@ export class Workspace {
       return { empty: 'This repository has no commits yet.', hint: 'Commit some work on a branch, then Refresh.', github };
     }
     this.branch = await currentBranch(root);
+    this.commitMode = false;
+    if (target.kind === 'commits') return this.resolveCommits(target, track, signal);
     if (target.kind === 'pr' && !github.ok) {
       throw new Error(`Can’t load PR #${target.number}. ${github.note} The local branch diff works: pick it from the title above.`);
     }
@@ -225,6 +246,8 @@ export class Workspace {
       if (!(err instanceof NoBaseBranchError)) throw err;
       return { empty: err.message, hint: 'Run `redline --base <branch>` with the branch this work started from.', github };
     }
+    // Working on the default branch itself (trunk-based, no PR): read its latest commit instead of an empty branch diff.
+    if (!pr && baseRef.name === this.branch) return this.resolveCommits(null, track, signal);
     const checkedOut = pr ? await this.sameWork(pr, baseRef.ref) : true;
 
     let rawDiff: string;
@@ -288,6 +311,86 @@ export class Workspace {
       },
     );
     return { doc: hiddenThreads.length > 0 ? { ...doc, hiddenThreads } : doc, files: fileStats(files), pr, checkedOut, hasGh };
+  }
+
+  /**
+   * Commit Mode: the spec of chosen commits on the default branch, plus uncommitted work
+   * if asked. `selection` null means the default, the latest commit (HEAD).
+   */
+  private async resolveCommits(selection: CommitSelection | null, track: Tracker, signal: AbortSignal): Promise<Loaded | Empty> {
+    const root = this.opts.root;
+    this.commitMode = true;
+    const github = NOT_GITHUB_ACCESS;
+    const history = await recentCommits(root);
+    const pick: CommitSelection = selection
+      ? { commits: history.filter((c) => selection.commits.includes(c.sha)).map((c) => c.sha).reverse(), workingTree: selection.workingTree }
+      : { commits: [history[0]!.sha], workingTree: false };
+    if (selection) {
+      // Anything not in the list is refused by diffSelection; keep it in the pick so it can say which.
+      for (const sha of selection.commits) if (!pick.commits.includes(sha)) pick.commits.push(sha);
+    }
+    const summary = selectionSummary(pick);
+    const only = pick.commits.length === 1 && !pick.workingTree ? history.find((c) => c.sha === pick.commits[0]) : undefined;
+    const title = only?.subject ?? summary;
+
+    track.phase(`Reading ${only ? `commit ${only.sha.slice(0, 7)}` : summary.toLowerCase()} on ${this.branch}`);
+    const rawDiff = await diffSelection(root, history, pick);
+    const files = parseUnifiedDiff(rawDiff).filter((f) => !isExcludedPath(f.path));
+    if (files.length === 0) {
+      return {
+        empty: pick.workingTree && pick.commits.length === 0 ? 'No uncommitted changes to tracked files.' : `No reviewable changes in ${only ? `commit ${only.sha.slice(0, 7)}` : summary.toLowerCase()}.`,
+        hint: 'Pick other commits from the title above.',
+        github,
+      };
+    }
+    if (signal.aborted) throw new Error('Stopped.');
+
+    const picked = history.filter((c) => pick.commits.includes(c.sha)).reverse();
+    const reachesDisk = pick.workingTree || pick.commits.includes(history[0]!.sha);
+    const contextNote = [
+      `There is no pull request: these are commits made directly on ${this.branch}${pick.workingTree ? ', plus uncommitted changes in the working tree' : ''}.`,
+      picked.length > 0 ? `Commits, oldest first: ${picked.map((c) => `${c.sha.slice(0, 7)} "${c.subject}"`).join('; ')}.` : '',
+      reachesDisk ? '' : 'The files on disk also include later commits; when they conflict, the diff is the truth.',
+    ]
+      .filter(Boolean)
+      .join(' ');
+
+    const doc = await generateSpec(
+      {
+        prTitle: title,
+        branch: this.branch,
+        baseBranch: this.branch,
+        rawDiff,
+        files,
+        comments: [],
+        repoRoot: root,
+        contextNote,
+        artifactDir: this.opts.artifactDir,
+        agent: PROVIDERS[this.opts.agent],
+        ...(this.opts.model ? { model: this.opts.model } : {}),
+      },
+      {
+        onGenerate: () => track.phase(`Drafting behavioral spec · ${files.length} file${files.length === 1 ? '' : 's'}`),
+        onStep: (step) => track.step(step),
+        onLog: (line) => track.log(line),
+        signal,
+      },
+    );
+    return { doc: { ...doc, selection: pick }, files: fileStats(files), pr: null, checkedOut: true, hasGh: false };
+  }
+
+  /** Commit Mode's switcher: the branch's recent commits and whether there is uncommitted work. */
+  async commits(): Promise<CommitListResponse> {
+    const current = this.loaded?.doc.selection ?? null;
+    const root = this.opts.root;
+    if (this.opts.demo || !(await hasCommit(root, 'HEAD'))) return { branch: this.branch, commits: [], workingTree: null, current };
+    const [history, files] = await Promise.all([recentCommits(root), workingTreeFileCount(root)]);
+    return {
+      branch: this.branch,
+      commits: history.map(({ sha, subject, time }) => ({ sha, subject, time })),
+      workingTree: files > 0 ? { files } : null,
+      current,
+    };
   }
 
   async pullRequests(): Promise<PrListResponse> {
@@ -356,7 +459,11 @@ export class Workspace {
     const result = await executeSync(doc, mode, this.context(loaded, agent), () => this.opts.bus.start('sync', `Starting ${PROVIDERS[agent].label}`));
     if (mode === 'run' && this.loaded?.doc.id === doc.id) {
       this.result = result;
-      if (real && result.ok) this.appliedTo = doc.id;
+      if (real && result.ok) {
+        this.appliedTo = doc.id;
+        // The edits are uncommitted, so in Commit Mode the next read (Re-analyze, Refresh) includes the working tree.
+        if (doc.selection) this.target = { kind: 'commits', commits: doc.selection.commits, workingTree: true };
+      }
       this.opts.bus.viewChanged();
     }
     return result;

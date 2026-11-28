@@ -1,5 +1,6 @@
 import type {
   ApiError,
+  CommitListResponse,
   LoadTarget,
   PostedReply,
   PrListResponse,
@@ -45,6 +46,7 @@ async function request<T>(path: string, body?: unknown): Promise<T> {
 export const api = {
   spec: (): Promise<SpecResponse> => request<SpecResponse>('/api/spec'),
   prs: (): Promise<PrListResponse> => request<PrListResponse>('/api/prs'),
+  commits: (): Promise<CommitListResponse> => request<CommitListResponse>('/api/commits'),
   load: (target: LoadTarget): Promise<unknown> => request('/api/load', { target }),
   plan: (doc: SpecDocument): Promise<SyncPlan> => request<SyncPlan>('/api/plan', { doc }),
   sync: (req: SyncRequest): Promise<SyncResult> => request<SyncResult>('/api/sync', req),

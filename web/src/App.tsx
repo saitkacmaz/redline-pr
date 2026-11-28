@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState } from 'react';
 import { flushSync } from 'react-dom';
-import type { Activity, LoadTarget, MarginComment, PostedReply, SessionInfo, SpecView, SyncResult } from '../../shared/types';
+import type { Activity, CommitSelection, LoadTarget, MarginComment, PostedReply, SessionInfo, SpecView, SyncResult } from '../../shared/types';
 import { api, subscribe } from './api';
 import { HiddenThreads, Margin } from './components/Margin';
 import { SpecBody } from './components/SpecBody';
@@ -13,6 +13,14 @@ import { clearDraft, isEdited, reducer, restoreDraft, saveDraft } from './state'
 
 
 const MAX_LOG_LINES = 400;
+
+/** "a1b2c3d", "3 commits", "2 commits and the working tree", "the working tree". */
+function SelectionPhrase({ selection }: { selection: CommitSelection }) {
+  const n = selection.commits.length;
+  const commits = n === 1 ? <span className="font-mono text-[12px]">{selection.commits[0]?.slice(0, 7)}</span> : `${n} commits`;
+  if (n === 0) return <>the working tree</>;
+  return selection.workingTree ? <>{commits} and the working tree</> : <>{commits}</>;
+}
 
 /** The server's current activity and its log, live over /api/events. Calls `onView` when the loaded spec changes. */
 function useActivity(onView: () => void): { activity: Activity | null; log: string[]; connected: boolean } {
@@ -121,8 +129,8 @@ export function App() {
         docId.current = null;
         dispatch({ type: 'load', doc: null });
         setResult(null);
-        // Nothing to show on launch: offer the PRs, if GitHub has any. After the user picked something, don't pop it open again.
-        if (v.status === 'empty' && v.offerPrs && !everReady.current) setSwitcher(true);
+        // Nothing to show on launch: offer the PRs (or, on the default branch, the commits). After the user picked something, don't pop it open again.
+        if (v.status === 'empty' && (v.offerPrs || res.session.commitMode) && !everReady.current) setSwitcher(true);
       }
     } catch (e) {
       if (mine === seq.current) setNotice(e instanceof Error ? e.message : String(e));
@@ -214,6 +222,8 @@ export function App() {
           ref={syncButton}
           title={doc?.prTitle ?? (loading ? `Loading ${view.label}…` : session.branch || 'redline')}
           prNumber={doc?.prNumber}
+          commitMode={session.commitMode && !session.demo}
+          sha={doc?.selection?.commits.length === 1 && !doc.selection.workingTree ? doc.selection.commits[0]?.slice(0, 7) : undefined}
           branch={doc?.branch ?? session.branch}
           mode={mode}
           counts={doc ? { edits: clauses.filter(isEdited).length, comments: doc.comments.length } : null}
@@ -259,9 +269,18 @@ export function App() {
               ) : (
                 doc && (
                   <p className="text-[13px] text-muted">
-                    Behavioral spec of <span className="font-mono text-[12px]">{doc.branch}</span> against{' '}
-                    <span className="font-mono text-[12px]">{doc.baseBranch}</span>. Edit any sentence to say what the code
-                    should do.
+                    Behavioral spec of{' '}
+                    {doc.selection ? (
+                      <>
+                        <SelectionPhrase selection={doc.selection} /> on <span className="font-mono text-[12px]">{doc.branch}</span>
+                      </>
+                    ) : (
+                      <>
+                        <span className="font-mono text-[12px]">{doc.branch}</span> against{' '}
+                        <span className="font-mono text-[12px]">{doc.baseBranch}</span>
+                      </>
+                    )}
+                    . Edit any sentence to say what the code should do.
                   </p>
                 )
               )}

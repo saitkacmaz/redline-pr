@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join, sep } from 'node:path';
-import type { PrListResponse, SyncResult } from '../shared/types.js';
+import type { CommitListResponse, PrListResponse, SyncResult } from '../shared/types.js';
 import { api, boot, childEnv, events, fakeGh, fakeGhWithPr, rawPost, ready, runCli, settled } from './cli-harness.js';
 import { request } from 'node:http';
 import type { PostedReply } from '../shared/types.js';
@@ -428,33 +428,118 @@ test('a positional number is the PR; two different PR numbers, or a stray word, 
   assert.match(word.out, /Unknown argument "seven"/);
 });
 
-test('no PR and no local changes: the page still boots, says so, and lists PRs to switch to', async () => {
+test('on the default branch with no PR, Commit Mode reads the latest commit; other picks load only on request', async () => {
   const repo = makeRepo();
   git(repo, 'checkout', '-q', 'main');
+  writeFileSync(join(repo, 'src/util.js'), 'export const id = (x) => x;\nexport const two = () => 2;\n');
+  git(repo, 'commit', '-qam', 'Add two');
+  writeFileSync(join(repo, 'src/app.js'), 'export function add(a, b) {\n  return b + a;\n}\n');
+  git(repo, 'commit', '-qam', 'Swap the operands');
+  const shas = git(repo, 'rev-list', 'HEAD').trim().split('\n');
   const { binDir, logFile } = fakeClaude(SPEC);
   fakeGhWithPr(binDir, { currentPr: false });
+  const specCalls = (): number => readCalls(logFile).filter((c) => c.args.includes('--json-schema')).length;
   const before = snapshot(repo);
   const r = await boot([], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: prependPath(binDir) } });
   try {
-    const { view, session } = await settled(r);
-    assert.equal(view.status, 'empty');
-    assert.match(view.status === 'empty' ? view.message : '', /No changes on main against main/);
+    const { doc, session, view } = await ready(r);
+    assert.equal(session.commitMode, true);
     assert.equal(session.branch, 'main');
-    assert.equal(readCalls(logFile).length, 0, 'nothing to send to claude');
+    assert.deepEqual(doc.selection, { commits: [shas[0]], workingTree: false }, 'HEAD alone by default');
+    assert.equal(doc.prTitle, 'Swap the operands');
+    assert.equal(doc.prNumber, undefined);
+    assert.deepEqual(doc.comments, []);
+    assert.equal(view.canPostReplies, false);
+    assert.equal(view.runBlocked, undefined, 'the commit can be synced');
+    assert.deepEqual(view.files.map((f) => f.path), ['src/app.js']);
+    const [call] = readCalls(logFile);
+    assert.match(call!.input, /no pull request: these are commits made directly on main/);
+    assert.ok(call!.input.includes(`${shas[0]!.slice(0, 7)} "Swap the operands"`));
 
-    const prs = await api<PrListResponse>(r, '/api/prs');
-    assert.deepEqual(prs.prs.map((p) => [p.number, p.author, p.checkedOut]), [[7, 'ana', false], [8, 'bo', false]]);
+    const list = await api<CommitListResponse>(r, '/api/commits');
+    assert.deepEqual(list.commits.map((c) => [c.sha, c.subject]), [[shas[0], 'Swap the operands'], [shas[1], 'Add two'], [shas[2], 'base']]);
+    assert.equal(list.workingTree, null);
+    assert.deepEqual(list.current, doc.selection);
+    assert.equal(specCalls(), 1, 'listing commits calls no model');
 
-    // Switch in place, then back to the local diff, without restarting.
+    // Two commits: one spec of both. Then back to HEAD: the cached spec, no model call.
+    await api(r, '/api/load', { target: { kind: 'commits', commits: [shas[0], shas[1]], workingTree: false } });
+    const two = await ready(r);
+    assert.equal(two.doc.prTitle, '2 commits');
+    assert.deepEqual(two.doc.selection, { commits: [shas[1], shas[0]], workingTree: false }, 'oldest first');
+    assert.deepEqual(two.view.files.map((f) => f.path).sort(), ['src/app.js', 'src/util.js']);
+    assert.equal(specCalls(), 2);
+    await api(r, '/api/load', { target: { kind: 'commits', commits: [shas[0]], workingTree: false } });
+    assert.equal((await ready(r)).doc.prTitle, 'Swap the operands');
+    assert.equal(specCalls(), 2, 'a selection read before comes from the cache');
+
+    // Only full SHAs from this branch's recent history are accepted.
+    assert.equal((await rawPost(r, '/api/load', { target: { kind: 'commits', commits: ['--output=x'], workingTree: false } })).status, 400);
+    await api(r, '/api/load', { target: { kind: 'commits', commits: ['e'.repeat(40)], workingTree: false } });
+    const unknown = await settled(r);
+    assert.match(unknown.view.status === 'error' ? unknown.view.message : '', /Commit eeeeeee isn’t one of the last 3 on this branch/);
+
+    // Pull requests still load in place, and the local diff on main is Commit Mode again.
     await api(r, '/api/load', { target: { kind: 'pr', number: 7 } });
-    assert.equal((await ready(r)).doc.prNumber, 7);
-    assert.deepEqual((await api<PrListResponse>(r, '/api/prs')).current, { kind: 'pr', number: 7 });
+    const pr = await ready(r);
+    assert.equal(pr.doc.prNumber, 7);
+    assert.equal(pr.session.commitMode, false);
     await api(r, '/api/load', { target: { kind: 'local' } });
-    assert.equal((await settled(r)).view.status, 'empty');
+    assert.equal((await ready(r)).session.commitMode, true);
   } finally {
     await r.stop();
   }
-  assert.deepEqual(changedPaths(before, snapshot(repo)), []);
+  assert.deepEqual(changedPaths(before, snapshot(repo)), [], 'reading commits never touches the repo');
+});
+
+test('Commit Mode: uncommitted work is offered and readable, and after a Sync the re-read includes it', async () => {
+  const repo = makeRepo();
+  git(repo, 'checkout', '-q', 'main');
+  writeFileSync(join(repo, 'src/util.js'), 'export const id = (y) => y;\n');
+  const { binDir, logFile } = fakeClaude(SPEC);
+  const env = { XDG_CACHE_HOME: tempDir('cache'), PATH: prependPath(binDir) };
+  const before = snapshot(repo);
+  const r = await boot([], { cwd: repo, env });
+  try {
+    const { doc } = await ready(r);
+    const head = git(repo, 'rev-parse', 'HEAD').trim();
+    assert.deepEqual(doc.selection, { commits: [head], workingTree: false }, 'uncommitted work is not read until picked');
+    assert.deepEqual((await api<CommitListResponse>(r, '/api/commits')).workingTree, { files: 1 });
+
+    await api(r, '/api/load', { target: { kind: 'commits', commits: [], workingTree: true } });
+    const wt = await ready(r);
+    assert.equal(wt.doc.prTitle, 'Working tree');
+    assert.deepEqual(wt.view.files.map((f) => f.path), ['src/util.js']);
+    assert.deepEqual(changedPaths(before, snapshot(repo)), [], 'nothing written before Sync');
+
+    wt.doc.sections[0]!.clauses[0]!.currentText = 'If adding throws, `add` rethrows the error.';
+    assert.equal((await api<SyncResult>(r, '/api/sync', { doc: wt.doc, mode: 'run' })).ok, true);
+    await api(r, '/api/load', { target: { kind: 'current' } });
+    const again = await ready(r);
+    assert.deepEqual(again.doc.selection, { commits: [], workingTree: true });
+    assert.ok(readCalls(logFile).at(-1)!.input.includes('edited by fake claude'), 'the re-read sees the agent’s edit');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('Commit Mode after a Sync of a commit reads that commit together with the edits', async () => {
+  const repo = makeRepo();
+  git(repo, 'checkout', '-q', 'main');
+  const { binDir, logFile } = fakeClaude(SPEC);
+  const r = await boot([], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: prependPath(binDir) } });
+  try {
+    const { doc } = await ready(r);
+    doc.sections[0]!.clauses[0]!.currentText = 'If adding throws, `add` rethrows the error.';
+    assert.equal((await api<SyncResult>(r, '/api/sync', { doc, mode: 'run' })).ok, true);
+    await api(r, '/api/load', { target: { kind: 'current' } });
+    const again = await ready(r);
+    assert.deepEqual(again.doc.selection, { commits: doc.selection!.commits, workingTree: true });
+    assert.equal(again.doc.prTitle, '1 commit + working tree');
+    assert.ok(readCalls(logFile).at(-1)!.input.includes('edited by fake claude'));
+  } finally {
+    await r.stop();
+  }
 });
 
 test('a repo on GitLab reviews its local diff: no PRs, no comments, no error, and an explicit PR says why', async () => {

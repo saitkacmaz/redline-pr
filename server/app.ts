@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises';
 import { extname, join, normalize, sep } from 'node:path';
 import { Hono } from 'hono';
 import { streamSSE } from 'hono/streaming';
-import type { ApiError, PostedReply, PrListResponse, ServerEvent, SpecResponse, SyncPlan, SyncResult } from '../shared/types.js';
+import type { ApiError, CommitListResponse, PostedReply, PrListResponse, ServerEvent, SpecResponse, SyncPlan, SyncResult } from '../shared/types.js';
 import type { ActivityBus } from './activity.js';
 import { LoadRequestSchema, PlanRequestSchema, PostRepliesSchema, SyncRequestSchema } from './schema.js';
 import { SyncBusyError } from './sync.js';
@@ -67,6 +67,8 @@ export function createApp(opts: AppOptions): Hono {
   app.get('/api/spec', (c) => c.json<SpecResponse>({ session: ws.session(), view: ws.current() }));
 
   app.get('/api/prs', async (c) => c.json<PrListResponse>(await ws.pullRequests()));
+
+  app.get('/api/commits', async (c) => c.json<CommitListResponse>(await ws.commits()));
 
   /** Switch what's loaded, or re-read it. Returns at once; progress arrives on /api/events. */
   app.post('/api/load', async (c) => {

@@ -90,7 +90,8 @@ The page opens right away and loads in place. While a spec is being written or t
 - **Fold a section** by clicking its heading once you've read it. A folded heading keeps a count (`5 sentences · 1 edit · 2 comments`). Folding only changes the view: the section's edits and replies still go to Sync, and a new spec opens with every section unfolded.
 - **N files** in the top bar lists the diff's files by directory, with their added and removed lines. Click one to jump to the first sentence about it. Every anchor shows its full path, the directory in lighter ink (`services/ingest/handler.py:20–24`).
 - **Re-analyze diff** appears when a run finishes ("Synced — 2 files modified in 18s", with the files and the diff). It writes a fresh spec of the changed code and clears the redlines that were just applied, so you can check the agent's work and keep going.
-- With no PR and no local changes, the page says so and opens the PR list instead of exiting. Without GitHub (no remote, a non-GitHub host, or no `gh`), it simply reviews the local diff.
+- **Working directly on `main`** (trunk-based, no PR)? redline switches to **Commit Mode** and reads your latest commit. The title shows its subject and short SHA; click it to pick any of the last 20 commits on the branch, and your uncommitted changes, in any combination, then **Regenerate spec**. Ticking boxes costs nothing: only the button calls the agent, and a selection you've read before comes back from the cache. Neighbouring commits are read as one net diff, so a later fix to an earlier commit isn't shown twice. Commits with gaps between them are read one by one. After a Run, the next read includes your uncommitted edits. A PR still loads with `redline <number>`.
+- With no PR and no local changes on another branch, the page says so and opens the PR list instead of exiting. Without GitHub (no remote, a non-GitHub host, or no `gh`), it simply reviews the local diff.
 - **Sync** is a page of its own (`#sync`). The browser's Back button, Esc, or **← Back to spec** returns to the spec where you left it, edits and scroll position intact.
 - **The margin** holds only open review threads, one item per thread: the opening comment and the latest reply, with a toggle to read the whole thread in place. A thread you answered last is marked *replied* (it's waiting on the reviewer). Comments show their Markdown: bold, italics, inline code, links, and code blocks such as GitHub suggestions; any HTML in a comment is shown as plain text. Resolved and outdated threads are left out of the margin and out of the agent's prompt; a single muted line at the bottom (`2 resolved/outdated hidden`) shows them if you want to look. Notes sit level with their sentence and cascade below each other when they run long; they never push the sentences apart. Hovering a note marks its sentence, and the other way round. The layout follows the window: beside an editor in a split screen the two columns narrow together, and below 860px each thread sits directly under its sentence. The page never scrolls sideways.
 
@@ -126,7 +127,7 @@ The page opens right away and loads in place. While a spec is being written or t
 
 ### How it works
 
-**The diff.** `git diff-index -p <merge-base>` against the base branch, covering committed, staged, and unstaged changes to tracked files. Untracked files aren't included, so `git add` new files first. Lockfiles, source maps, minified files, snapshots (`*.snap`, `__snapshots__/`), generated protobuf and Dart code, `__generated__/` directories, and anything your `.gitattributes` marks `linguist-generated` or `linguist-vendored` are excluded. Diffs too large to read in one pass (about 150k tokens) fail fast and list the largest files.
+**The diff.** `git diff-index -p <merge-base>` against the base branch, covering committed, staged, and unstaged changes to tracked files. Untracked files aren't included, so `git add` new files first. In Commit Mode, plumbing `git diff-tree` between commits and `git diff-index` against the working tree. Lockfiles, source maps, minified files, snapshots (`*.snap`, `__snapshots__/`), generated protobuf and Dart code, `__generated__/` directories, and anything your `.gitattributes` marks `linguist-generated` or `linguist-vendored` are excluded. Diffs too large to read in one pass (about 150k tokens) fail fast and list the largest files.
 
 **The spec.** The diff, with explicit new-side line numbers, and every review comment are piped over stdin to the agent, which can read the repository but not change it. The agent decides what context beyond the diff is worth reading: the code the diff calls, its callers and tests, and whatever docs or contributor and agent instructions the project keeps. Its steps stream to the page.
 
@@ -171,7 +172,7 @@ Your edits are saved in the browser's `localStorage` per branch. Because each re
 `redline-pr` is built to run inside sensitive work repositories. It never creates, modifies, or leaves behind anything in the repository's working tree or its `.git` directory.
 
 - **Artifacts live outside the repo.** Spec caches, sync plans, and exports go to `<cache root>/<sha256 of the repo's real path>/`. The cache root is `$XDG_CACHE_HOME/redline-pr` when that's set, `%LOCALAPPDATA%\redline-pr` on Windows, and otherwise `~/.cache/redline-pr`. The directory is created only when something is written to it, with `0700` permissions and `0600` files. The CLI prints its location at startup. Delete it whenever you like. If `XDG_CACHE_HOME` resolves to a path inside the repo, `redline-pr` refuses to start.
-- **Git, gh, and the spec writer are read-only.** Diff and `gh` output are read into memory and never written to disk. The diff comes from plumbing `git diff-index`, not porcelain `git diff`: porcelain refreshes stale stat data and writes `.git/index` back (even with `GIT_OPTIONAL_LOCKS=0`, e.g. after an editor re-saves an unchanged file). While writing the spec, the agent can only read: Claude Code gets read-only file tools, and Codex a read-only sandbox, and neither loads the repo's or your own agent hooks or settings. The test suite checks every byte of a repo, `.git` included, before and after a run.
+- **Git, gh, and the spec writer are read-only.** Diff and `gh` output are read into memory and never written to disk. The diff comes from plumbing `git diff-index` (and `rev-list` and `diff-tree` in Commit Mode), not porcelain `git diff`: porcelain refreshes stale stat data and writes `.git/index` back (even with `GIT_OPTIONAL_LOCKS=0`, e.g. after an editor re-saves an unchanged file). While writing the spec, the agent can only read: Claude Code gets read-only file tools, and Codex a read-only sandbox, and neither loads the repo's or your own agent hooks or settings. The test suite checks every byte of a repo, `.git` included, before and after a run.
 - **No temp files in the repo.** Prompts are piped to the agent over stdin. There are only a few scratch files, and all are deleted when done:
   - Claude's empty working folder for the spec writer, and the before-copies of changed files used to show a run's diff, go in the OS temp directory.
   - Codex's schema, working folder and answer file go under the cache root.
@@ -229,15 +230,15 @@ VITE_REDLINE_TOKEN=dev npm run dev:web
 ```
 bin/cli.ts         entrypoint: args, server boot, first load
 server/
-  app.ts           Hono routes: /api/spec, /api/prs, /api/load, /api/plan, /api/sync, /api/replies, /api/events (SSE), static UI
-  workspace.ts     what's loaded: resolves PR/local targets, loads in place, guards runs
+  app.ts           Hono routes: /api/spec, /api/prs, /api/commits, /api/load, /api/plan, /api/sync, /api/replies, /api/events (SSE), static UI
+  workspace.ts     what's loaded: resolves PR, local and commit targets, loads in place, guards runs
   activity.ts      the one running activity and its log, broadcast to every open page
   providers/       one AgentProvider per CLI: claude.ts (claude -p), codex.ts (codex exec),
                    their stream parsers (events → plain steps like "Editing db.py"), detection
   prompts.ts       spec system prompt + surgical execution prompt
   spec.ts          the spec call (any agent), schema validation, anchor/comment assembly, cache
   sync.ts          spec.diff, edit merging, export, agent runs and what they changed, reply posting
-  git.ts diff.ts   diff collection, unified-diff parsing, per-file line counts
+  git.ts diff.ts   diff collection (branch, or chosen commits), unified-diff parsing, per-file line counts
   schema.ts        request and spec validation (zod)
   exec.ts          run(): every child process, no shell, killed with redline
   paths.ts         the repo's cache directory
@@ -246,7 +247,9 @@ server/
   github.ts        PRs, review threads (GraphQL, resolved/outdated triage), comments, reply posting
   demo.ts          pre-baked demo PR
 shared/types.ts    the data contract between server and web
+shared/commits.ts  Commit Mode selections: summaries and comparison
 web/src/           React + Tailwind UI
+  commits.ts       the commit switcher's toggles, Regenerate state, relative times
   grid.ts          the three-tier layout shared by every row
   layout.ts        margin-note placement (the collision solver)
   markdown.ts      comment Markdown → tokens, never HTML

@@ -63,6 +63,14 @@ export interface SpecDocument {
   comments: MarginComment[];
   /** Resolved and outdated threads: counted and inspectable, never in the margin or the prompt. */
   hiddenThreads?: HiddenThread[];
+  /** Commit Mode: the commits (and uncommitted work) this spec reads, instead of a branch diff. */
+  selection?: CommitSelection;
+}
+
+/** Commit Mode's pick: commits on the default branch (full SHAs, oldest first) and/or the working tree. */
+export interface CommitSelection {
+  commits: string[];
+  workingTree: boolean;
 }
 
 /* ---- API contract (server <-> web) ---- */
@@ -97,6 +105,8 @@ export interface SessionInfo {
   activeAgent: AgentName;
   /** Each agent CLI's install and login state (as of launch, or the last Refresh). */
   providers: ProviderStatuses;
+  /** On the default branch with no PR: the title picks commits instead of pull requests. */
+  commitMode: boolean;
 }
 
 /** A file in the reviewed diff, with its line counts. */
@@ -136,7 +146,12 @@ export interface SpecResponse {
 }
 
 /** What to load: the current branch's PR (or its local diff), a specific PR, or the local diff. */
-export type LoadTarget = { kind: 'auto' } | { kind: 'local' } | { kind: 'pr'; number: number } | { kind: 'current' };
+export type LoadTarget =
+  | { kind: 'auto' }
+  | { kind: 'local' }
+  | { kind: 'pr'; number: number }
+  | { kind: 'current' }
+  | ({ kind: 'commits' } & CommitSelection);
 
 export interface PrListItem {
   number: number;
@@ -154,6 +169,24 @@ export interface PrListResponse {
   current: { kind: 'pr'; number: number } | { kind: 'local' } | null;
   /** Why the list is empty or incomplete, in one sentence. */
   note?: string;
+}
+
+/** A recent commit on the default branch, for the Commit Mode switcher. */
+export interface CommitListItem {
+  sha: string;
+  subject: string;
+  /** Committer time, in seconds since the epoch. */
+  time: number;
+}
+
+export interface CommitListResponse {
+  branch: string;
+  /** The last commits on the branch (first parents only), newest first. */
+  commits: CommitListItem[];
+  /** Uncommitted changes to tracked files, or null when the working tree matches HEAD. */
+  workingTree: { files: number } | null;
+  /** What the loaded spec reads, if one is loaded. */
+  current: CommitSelection | null;
 }
 
 /* ---- Live progress (Server-Sent Events on /api/events) ---- */

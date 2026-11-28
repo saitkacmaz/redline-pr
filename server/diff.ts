@@ -19,19 +19,23 @@ export interface ParsedFile {
   notes: string[];
 }
 
-/** Added and removed lines per file, as `git diff --stat` counts them. */
+/**
+ * Added and removed lines per file, as `git diff --stat` counts them. A file that appears
+ * more than once (commits diffed one by one) is one entry with the counts summed.
+ */
 export function fileStats(files: ParsedFile[]): ChangedFile[] {
-  return files.map((f) => {
-    let additions = 0;
-    let deletions = 0;
+  const stats = new Map<string, ChangedFile>();
+  for (const f of files) {
+    const entry = stats.get(f.path) ?? { path: f.path, additions: 0, deletions: 0 };
     for (const h of f.hunks) {
       for (const line of h.raw.split('\n')) {
-        if (line.startsWith('+')) additions++;
-        else if (line.startsWith('-')) deletions++;
+        if (line.startsWith('+')) entry.additions++;
+        else if (line.startsWith('-')) entry.deletions++;
       }
     }
-    return { path: f.path, additions, deletions };
-  });
+    stats.set(f.path, entry);
+  }
+  return [...stats.values()];
 }
 
 const HUNK_HEADER = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/;
@@ -238,7 +242,10 @@ export function findFile(files: ParsedFile[], file: string): ParsedFile | undefi
 export function hunkFor(files: ParsedFile[], file: string, start: number, end: number): string {
   const target = findFile(files, file);
   if (!target) return '';
-  return target.hunks
+  // The same file can appear once per commit when commits are diffed one by one.
+  return files
+    .filter((f) => f.path === target.path)
+    .flatMap((f) => f.hunks)
     .filter((h) =>
       h.newLines === 0 ? start <= h.newStart + 1 && end >= h.newStart : h.newStart <= end && h.newEnd >= start,
     )

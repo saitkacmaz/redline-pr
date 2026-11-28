@@ -2,12 +2,17 @@ import type { Ref } from 'react';
 import type { Activity, ChangedFile, LoadTarget } from '../../../shared/types';
 import { SHELL } from '../grid';
 import { FilesMenu } from './FilesMenu';
+import { CommitSwitcher } from './CommitSwitcher';
 import { Hairline } from './Hairline';
 import { PrSwitcher } from './PrSwitcher';
 
 interface Props {
   title: string;
   prNumber?: number | undefined;
+  /** Commit Mode: the title picks commits on the default branch instead of pull requests. */
+  commitMode: boolean;
+  /** Short SHA of the single commit loaded in Commit Mode. */
+  sha?: string | undefined;
   branch: string;
   mode: string | null;
   /** Edit and comment counts, once a spec is loaded. */
@@ -32,18 +37,18 @@ const plural = (n: number, word: string): string => `${n} ${word}${n === 1 ? '' 
 
 export function TopBar(props: Props) {
   const { counts, busy } = props;
+  const switcher = {
+    title: props.title,
+    open: props.switcherOpen,
+    onOpenChange: props.onSwitcherOpen,
+    onPick: props.onPick,
+    disabled: busy && props.activity?.kind === 'sync',
+  };
   return (
     <header className="sticky top-0 z-20 border-b border-rule bg-paper">
       {/* The title gives way first (it truncates); below 640px the branch and counts go before it does. */}
       <div className={`${SHELL} relative flex min-h-12 items-center gap-3 sm:gap-4`}>
-        <PrSwitcher
-          title={props.title}
-          prNumber={props.prNumber}
-          open={props.switcherOpen}
-          onOpenChange={props.onSwitcherOpen}
-          onPick={props.onPick}
-          disabled={busy && props.activity?.kind === 'sync'}
-        />
+        {props.commitMode ? <CommitSwitcher {...switcher} sha={props.sha} /> : <PrSwitcher {...switcher} prNumber={props.prNumber} />}
         {props.branch && (
           <span className="hidden shrink-0 font-mono text-[12px] text-muted sm:inline">
             {props.branch}

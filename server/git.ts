@@ -132,17 +132,19 @@ async function findMergeBase(cwd: string, baseRef: string): Promise<string> {
   );
 }
 
+/** Plumbing diff options: fixed prefixes, independent of the user's diff.* config. */
+const DIFF_OPTS = ['-p', '--no-color', '--no-ext-diff', '--no-textconv', '--src-prefix=a/', '--dst-prefix=b/'];
 /** Plumbing diff with fixed prefixes and UTF-8 paths, independent of the user's diff.* config. */
-const PLUMBING_DIFF = [
-  '-c',
-  'core.quotePath=false',
-  'diff-index',
-  '-p',
-  '--no-color',
-  '--no-ext-diff',
-  '--no-textconv',
-  '--src-prefix=a/',
-  '--dst-prefix=b/',
+const PLUMBING_DIFF = ['-c', 'core.quotePath=false', 'diff-index', ...DIFF_OPTS];
+const PLUMBING_TREE_DIFF = ['-c', 'core.quotePath=false', 'diff-tree', '-r', ...DIFF_OPTS];
+
+/** Generated and vendored files, as pathspecs: the same ones every reviewed diff leaves out. */
+const EXCLUDES = [
+  ...EXCLUDED_PATHS.map((p) => `:(exclude,glob)**/${p}`),
+  ...EXCLUDED_DIRS.map((d) => `:(exclude,glob)**/${d}/**`),
+  // Files the repo itself marks as generated or vendored (.gitattributes, as GitHub does).
+  ':(exclude,attr:linguist-generated)',
+  ':(exclude,attr:linguist-vendored)',
 ];
 
 /**
@@ -155,14 +157,110 @@ const PLUMBING_DIFF = [
  */
 export async function diffAgainst(cwd: string, baseRef: string): Promise<string> {
   const mergeBase = await findMergeBase(cwd, baseRef);
-  const excludes = [
-    ...EXCLUDED_PATHS.map((p) => `:(exclude,glob)**/${p}`),
-    ...EXCLUDED_DIRS.map((d) => `:(exclude,glob)**/${d}/**`),
-    // Files the repo itself marks as generated or vendored (.gitattributes, as GitHub does).
-    ':(exclude,attr:linguist-generated)',
-    ':(exclude,attr:linguist-vendored)',
-  ];
-  return runOk('git', [...PLUMBING_DIFF, '-M', '--unified=3', mergeBase, '--', '.', ...excludes], { cwd });
+  return runOk('git', [...PLUMBING_DIFF, '-M', '--unified=3', mergeBase, '--', '.', ...EXCLUDES], { cwd });
+}
+
+/* ---- Commit Mode: diffs of chosen commits on the default branch ---- */
+
+export interface CommitInfo {
+  sha: string;
+  /** First parent; null for the repository's root commit. */
+  parent: string | null;
+  subject: string;
+  /** Committer time, in seconds since the epoch. */
+  time: number;
+}
+
+/**
+ * The last `max` commits reachable from HEAD along first parents, newest first: the
+ * branch's own history, so neighbours in the list are parent and child. Plumbing
+ * `rev-list` only; nothing is written.
+ */
+export async function recentCommits(cwd: string, max = 20): Promise<CommitInfo[]> {
+  const out = await runOk('git', ['rev-list', '--first-parent', `--max-count=${max}`, '--format=%H%x1f%P%x1f%ct%x1f%s', 'HEAD'], { cwd });
+  // rev-list puts a "commit <sha>" line before each formatted one; only ours hold \x1f.
+  return out
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .filter((line) => line.includes('\x1f'))
+    .map((line) => {
+      const [sha = '', parents = '', time = '0', ...subject] = line.split('\x1f');
+      return { sha, parent: parents.split(' ')[0] || null, time: Number(time), subject: subject.join('\x1f') };
+    });
+}
+
+/** How many tracked files differ from HEAD (staged or not). Untracked files aren't part of any diff. */
+export async function workingTreeFileCount(cwd: string): Promise<number> {
+  return splitZ(await runOk('git', ['diff-index', '--name-only', '-z', 'HEAD', '--'], { cwd })).length;
+}
+
+/** The working tree, for a diff step. */
+export const WORKING_TREE = 'working-tree';
+
+/** One plumbing diff: `from` (a commit, or null for the empty tree) to a commit or the working tree. */
+export interface DiffStep {
+  from: string | null;
+  to: string;
+}
+
+/**
+ * Which diffs make up a selection, in the order to show them (oldest first). Pure, so
+ * every combination is testable without a repository.
+ * - A contiguous run of commits (one commit included) is one net diff from the parent
+ *   of the oldest to the newest, so a later fix to an earlier commit isn't shown twice.
+ *   Ending at HEAD with the working tree selected, it runs on to the working tree.
+ * - Commits with gaps between them are diffed one by one.
+ * - The working tree on its own (or after commits that don't end at HEAD) is its diff against HEAD.
+ * `history` is `recentCommits`; every selected SHA must be in it.
+ */
+export function planSelection(history: CommitInfo[], selection: { commits: string[]; workingTree: boolean }): DiffStep[] {
+  const head = history[0]?.sha;
+  if (!head) throw new Error('This repository has no commits yet.');
+  const at = [...new Set(selection.commits)].map((sha) => {
+    const index = history.findIndex((c) => c.sha === sha);
+    if (index === -1) throw new Error(`Commit ${sha.slice(0, 7)} isn’t one of the last ${history.length} on this branch. Refresh and pick again.`);
+    return index;
+  });
+  // Oldest first: the history is newest first.
+  at.sort((a, b) => b - a);
+  const worktree: DiffStep[] = selection.workingTree ? [{ from: head, to: WORKING_TREE }] : [];
+  if (at.length === 0) {
+    if (!selection.workingTree) throw new Error('Pick at least one commit or the working tree.');
+    return worktree;
+  }
+  const oldest = history[at[0]!]!;
+  const newest = history[at.at(-1)!]!;
+  const contiguous = at.every((index, i) => i === 0 || index === at[i - 1]! - 1);
+  if (contiguous) {
+    if (selection.workingTree && newest.sha === head) return [{ from: oldest.parent, to: WORKING_TREE }];
+    return [{ from: oldest.parent, to: newest.sha }, ...worktree];
+  }
+  return [...at.map((index) => ({ from: history[index]!.parent, to: history[index]!.sha })), ...worktree];
+}
+
+/** The empty tree's id in this repository's hash (SHA-1 or SHA-256), computed, not written. */
+async function emptyTree(cwd: string): Promise<string> {
+  return (await runOk('git', ['hash-object', '-t', 'tree', '--stdin'], { cwd, input: '' })).trim();
+}
+
+/**
+ * The patch for a Commit Mode selection: plumbing `diff-tree` between commits and
+ * `diff-index` against the working tree, never porcelain `git diff` or `git show`,
+ * with the same generated files left out as a branch diff.
+ */
+export async function diffSelection(cwd: string, history: CommitInfo[], selection: { commits: string[]; workingTree: boolean }): Promise<string> {
+  const steps = planSelection(history, selection);
+  let empty: string | undefined;
+  const patches: string[] = [];
+  for (const step of steps) {
+    const from = step.from ?? (empty ??= await emptyTree(cwd));
+    const args =
+      step.to === WORKING_TREE
+        ? [...PLUMBING_DIFF, '-M', '--unified=3', from]
+        : [...PLUMBING_TREE_DIFF, '-M', '--unified=3', from, step.to];
+    patches.push(await runOk('git', [...args, '--', '.', ...EXCLUDES], { cwd }));
+  }
+  return patches.join('');
 }
 
 /** A file that differs from HEAD (modified, deleted, or untracked), as it was at snapshot time. */
