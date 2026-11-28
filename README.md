@@ -14,7 +14,7 @@ A coding agent writes an 800-line PR in minutes. Reviewing it means either rever
 
 ### How you use it
 
-1. Run `redline` in your repo, on your branch. `redline claude` or `redline codex` picks the agent; `redline --demo` needs no repo.
+1. Run `redline` in your repo, on your branch (or on `main`, to read your recent commits). `redline claude` or `redline codex` picks the agent; `redline --demo` needs no repo.
 2. Read the spec. Each sentence is a checkable statement (*"If the S3 read raises, the handler logs and still returns 200 OK"*), linked to its lines; click to open the hunk inline.
 3. Answer the margin comments: rewrite a sentence to dictate a fix, or reply in the margin to push back without touching the code.
 4. Press **Sync**. Only the sentences you changed go to the agent. Check the diff it made, then click **Re-analyze diff** and repeat. The agent's session isn't lost: the page gives you the command to reopen it in your terminal (`claude --resume <id>` or `codex resume <id>`) to ask why it did something or keep going by hand.
@@ -25,6 +25,7 @@ A coding agent writes an 800-line PR in minutes. Reviewing it means either rever
 - **Zero trace.** Caches live in `~/.cache/redline-pr/` (`%LOCALAPPDATA%` on Windows), never in your repo.
 - **Read-only until Sync.** Nothing in the repo changes, and nothing posts to GitHub, until you ask. `redline` never commits or pushes.
 - **Any Git repo.** PRs and review comments come through `gh` on GitHub; on GitLab, Bitbucket, or a repo with no remote, you review the local branch diff.
+- **Trunk-based too.** On `main` with no PR, redline reads your latest commit. Pick any of the last 20, plus uncommitted work, and regenerate; ticking boxes never calls the agent.
 - **No stale comments.** Resolved and outdated threads are filtered out deterministically using GitHub's own flags, not a model.
 - **Cross-platform.** Fits a split-screen window and runs on macOS, Linux, and Windows. CI runs the full test suite, browser tests included, on all three with Node 22 and 24 (one Ctrl-C test is skipped on Windows); day-to-day use so far is on macOS.
 
