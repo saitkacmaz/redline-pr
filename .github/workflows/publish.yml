@@ -38,10 +38,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # No registry-url: it makes setup-node write a placeholder _authToken to .npmrc, and npm
+      # then sends that instead of doing the OIDC exchange (the registry answers 404).
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
 
       # Trusted publishing needs npm 11.5.1 or newer.
       - run: npm install -g npm@latest
