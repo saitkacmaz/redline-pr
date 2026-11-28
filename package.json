@@ -1,6 +1,6 @@
 {
   "name": "redline-pr",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Read a PR as a plain-English behavioral spec, redline the sentences, and sync the edits back to code with Claude Code.",
   "license": "MIT",
   "repository": {
