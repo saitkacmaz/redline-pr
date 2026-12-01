@@ -66,17 +66,17 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
   - **Toggling never calls the model.** Only an explicit Regenerate does: no debounce, no auto-load.
 - **Folding.** A section heading is a button (`aria-expanded`) that folds its sentences into a one-line summary ("5 sentences · 1 edit · 2 comments"). Folded content stays mounted with `hidden`, so edits and replies survive and still reach Sync; its margin notes leave the solver. Fold state is per spec and resets when the spec changes.
 - **Spacing.** 20px between sentences and 36px between sections.
-- **Run buttons.** The Sync view always shows **Run with Claude** and **Run with Codex** side by side, as plain words with no logos or icons.
+- **Run buttons.** The Sync view always shows **Run with Claude**, **Run with Codex**, and **Run with Antigravity** side by side, as plain words with no logos or icons.
   - The launch agent's button comes first and is solid ink (`bg-ink`, paper text, 3px radius, no shadow).
-  - The other agent's button is an outline (`border-edge`) that darkens to ink on hover.
+  - The other agents' buttons are outlines (`border-edge`) that darken to ink on hover.
   - An agent that isn't installed or logged in gets a visibly disabled button (`text-faint`, `border-rule`, `cursor-not-allowed`, `disabled`). Its reason goes in a native `title` ("Codex CLI not logged in"), never in a banner.
   - **Copy spec diff** is a quiet text link.
-- **One run at a time.** Clicking either Run disables both at once (a ref lock, before React re-renders) and labels the clicked one "Running Codex…".
+- **One run at a time.** Clicking any Run disables all of them at once (a ref lock, before React re-renders) and labels the clicked one "Running Codex…".
   - The server enforces the same rule. `POST /api/sync` refuses an overlapping request, whichever agent it names, with 409 `Sync already in progress`.
   - The lock is taken synchronously and released in `finally`. Never weaken either side.
 - **Views are pages, not modals.** A dedicated view such as Sync gets its own history entry (`pushState`/`popstate`, `#sync`). Browser Back, Esc, and a quiet "← Back" link all return to the spec, with edits, scroll position, and focus intact.
 - **Progress is honest.**
-  - Show the 2px hairline, plus a status line fed by the agent's real event stream (`claude -p` stream-json or `codex exec --json`) and the server's real phases.
+  - Show the 2px hairline, plus a status line fed by the agent's real event stream (`claude -p` stream-json, `codex exec --json`, or `agy` stream-json) and the server's real phases.
   - Never estimate, never animate fake steps.
   - Respect `prefers-reduced-motion`.
 
@@ -91,20 +91,22 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
    - **The spec writer.** It runs from an empty scratch cwd and reaches the repo only by path, never with the repo as its cwd: Claude Code's startup touches `.git` there, and Codex would load the repo's `AGENTS.md` and `.codex/` as instructions.
      - Claude: an `os.tmpdir()` scratch dir and `--add-dir`.
      - Codex: everything it needs on disk lives under the cache. That is the strict schema in `<cache root>/schemas/spec-schema.json`, plus a per-run scratch dir and `--output-last-message` file under the repo's cache directory, all removed after the run.
+     - Antigravity: an `os.tmpdir()` scratch dir and `--add-dir`, with the prompt as one stream-json message on stdin (its `-p` takes the prompt only as an argument, too short for a diff).
 2. **Read-only until Sync.**
    - Launching, loading, switching PRs, refreshing, and reviewing never change the repo and never post to GitHub.
-   - Only an explicit **Run** in the Sync view may edit files (through Claude Code or Codex). Only an explicit **Post replies** may write to GitHub, and only the replies the human wrote, once each.
+   - Only an explicit **Run** in the Sync view may edit files (through Claude Code, Codex, or Antigravity). Only an explicit **Post replies** may write to GitHub, and only the replies the human wrote, once each.
 3. **Subscription-first.**
-   - All model calls go through a local agent CLI and the user's existing login: `claude -p` (Claude Code) or `codex exec` (Codex, ChatGPT login).
+   - All model calls go through a local agent CLI and the user's existing login: `claude -p` (Claude Code), `codex exec` (Codex, ChatGPT login), or `agy` (Antigravity, Google login).
    - Never use `--bare`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Never call a model API directly, and never add an API-key path or an `anthropic`/`openai` SDK dependency.
    - Agents live behind `AgentProvider` in `server/providers/`. A provider only spawns its CLI and parses its stream. Spec validation, caching, and measuring what changed in the repo stay shared, so every agent is held to the same rules. A new agent gets a provider, not special cases elsewhere.
    - **Claude spec writer:** `--tools Read,Grep,Glob`, `--setting-sources ""`, hooks disabled, `--strict-mcp-config`, no session persistence.
    - **Codex spec writer:** `--sandbox read-only`, `--ignore-user-config`, `--ignore-rules`, `--ephemeral`.
-   - Don't widen either one.
-   - **Sync** runs in the repo like the user typing the CLI themselves: Claude with `--permission-mode acceptEdits`, Codex with `--sandbox workspace-write`, each overridable only through `REDLINE_CLAUDE_FLAGS` or `REDLINE_CODEX_FLAGS`.
+   - **Antigravity spec writer:** session-only `--settings` that allow `read_file(<repo>)` and deny `command(*)`, `write_file(*)`, `mcp(*)`, `read_url(*)` and `execute_url(*)`; `--disable-slash-commands`; the prompt says the shell is off, since a denied action ends a headless turn with no answer. agy can't skip the user's own settings or not save the conversation; it keeps it in its own data folder.
+   - Don't widen any of them.
+   - **Sync** runs in the repo like the user typing the CLI themselves: Claude with `--permission-mode acceptEdits`, Codex with `--sandbox workspace-write`, Antigravity in its own default mode, each overridable only through `REDLINE_CLAUDE_FLAGS`, `REDLINE_CODEX_FLAGS` or `REDLINE_AGY_FLAGS`.
    - `--model` applies only to the agent picked at launch.
-   - **Picking the agent.** `redline claude` / `redline codex` (or `--agent`, or `REDLINE_AGENT`) asks for one by name, in any order with a PR number. Plain `redline` takes Claude Code if it's installed and logged in, else Codex, silently.
-   - "Ready" means the binary is on PATH and its own login check passes: `claude auth status` (exit 0, and not `authMethod: "none"`), or `codex login status` (exit 0).
+   - **Picking the agent.** `redline claude` / `redline codex` / `redline agy` (or `--agent`, or `REDLINE_AGENT`) asks for one by name, in any order with a PR number. Plain `redline` takes Claude Code if it's installed and logged in, else Codex, else Antigravity, silently.
+   - "Ready" means the binary is on PATH and its own login check passes: `claude auth status` (exit 0, and not `authMethod: "none"`), `codex login status` (exit 0), or `agy models` (exit 0; agy has no status command).
    - Login checks run in parallel from the OS temp dir, with a 5s timeout. Their output names the account, so expose only `installed`/`loggedIn` booleans, never the output.
    - An agent asked for by name that isn't ready is one actionable line ("Codex CLI is not logged in. Run "codex login" and try again."). Never use an interactive picker.
 4. **Works on any git repository.**
@@ -139,8 +141,8 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
   npm test        # builds first, then runs the unit, CLI and headless-browser tests
   ```
   Every behavior change comes with a test. The CLI tests snapshot the target repo before and after, and assert it is byte-identical. Any new code path that touches the repo needs the same assertion.
-- **Tests never use the network, a real `claude` or `codex` login, or a real GitHub repo.**
-  - Use the fakes in `test/helpers.ts` (`fakeClaude`, `fakeCodex`, plus `isolatedPath` so a real CLI on the machine can't leak in) and `test/cli-harness.ts` (`fakeGh`, `fakeGhWithPr`).
+- **Tests never use the network, a real `claude`, `codex` or `agy` login, or a real GitHub repo.**
+  - Use the fakes in `test/helpers.ts` (`fakeClaude`, `fakeCodex`, `fakeAgy`, plus `isolatedPath` so a real CLI on the machine can't leak in) and `test/cli-harness.ts` (`fakeGh`, `fakeGhWithPr`).
 - **Real runs.** Never run a real Sync or post replies against a user's repository unless they ask you to in that conversation. Use a scratch clone.
 - **Match the code around you.** Short doc comments that say *why*, no new dependencies without a reason, and no speculative options or flags.
 - **Keep the README in step** when user-visible behavior changes.
