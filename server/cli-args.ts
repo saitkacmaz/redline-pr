@@ -25,7 +25,7 @@ function whole(flag: string, value: string | undefined): number | undefined {
 }
 
 /**
- * `redline [claude|codex] [<pr>] [flags]`, positionals in any order: `redline codex 12`,
+ * `redline [claude|codex|agy] [<pr>] [flags]`, positionals in any order: `redline codex 12`,
  * `redline 12 claude`, `redline claude --base develop`. --agent and --pr are aliases of the
  * positionals; giving both with different values is an error, not a guess.
  */
@@ -57,7 +57,7 @@ export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = p
     else throw new Error(`Unknown argument "${word}". Pass a PR number (redline 14), an agent (redline codex), or see --help.`);
   }
   if (numbers.length > 1) throw new Error(`Expected at most one PR number, got: ${numbers.join(' ')}`);
-  if (new Set(agents).size > 1) throw new Error('Pick one agent: redline claude or redline codex, not both.');
+  if (new Set(agents).size > 1) throw new Error('Pick one agent: redline claude, redline codex, or redline agy.');
 
   const positionalPr = numbers[0] !== undefined ? Number(numbers[0]) : undefined;
   const flagPr = whole('--pr', values.pr);
@@ -68,10 +68,10 @@ export function parseCliArgs(argv: readonly string[], env: NodeJS.ProcessEnv = p
   if (pr === 0) throw new Error('--pr expects a PR number, got 0');
 
   const flagAgent = values.agent?.trim().toLowerCase();
-  if (flagAgent !== undefined && !isAgent(flagAgent)) throw new Error(`Unknown agent "${values.agent}". Use redline claude or redline codex.`);
+  if (flagAgent !== undefined && !isAgent(flagAgent)) throw new Error(`Unknown agent "${values.agent}". Use redline claude, redline codex, or redline agy.`);
   if (flagAgent && agents[0] && flagAgent !== agents[0]) throw new Error(`Both --agent ${flagAgent} and ${agents[0]} were given. Pass one.`);
   const envAgent = env.REDLINE_AGENT?.trim().toLowerCase();
-  if (envAgent && !isAgent(envAgent)) throw new Error(`REDLINE_AGENT must be claude or codex, got "${env.REDLINE_AGENT}".`);
+  if (envAgent && !isAgent(envAgent)) throw new Error(`REDLINE_AGENT must be claude, codex, or agy, got "${env.REDLINE_AGENT}".`);
   const agent = agents[0] ?? flagAgent ?? (envAgent || undefined);
 
   const port = whole('--port', values.port) ?? 0;

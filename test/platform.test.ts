@@ -20,6 +20,8 @@ test('positional agent and PR number, in any order, with flags anywhere', () => 
   const withFlags = parse('claude --base develop --no-open');
   assert.deepEqual([withFlags.agent, withFlags.base, withFlags.open], ['claude', 'develop', false]);
   assert.equal(parse('Codex').agent, 'codex', 'case does not matter');
+  assert.equal(parse('agy 14').agent, 'agy');
+  assert.equal(parse('--agent agy').agent, 'agy');
   assert.equal(parse('14').pr, 14);
 });
 
@@ -38,7 +40,7 @@ test('--agent and --pr still work, and agree with the positionals or are refused
 test('REDLINE_AGENT and REDLINE_MODEL fill in what the command line left out', () => {
   assert.equal(parse('', { REDLINE_AGENT: 'codex' }).agent, 'codex');
   assert.equal(parse('claude', { REDLINE_AGENT: 'codex' }).agent, 'claude', 'the command line wins');
-  assert.throws(() => parse('', { REDLINE_AGENT: 'gpt' }), /REDLINE_AGENT must be claude or codex/);
+  assert.throws(() => parse('', { REDLINE_AGENT: 'gpt' }), /REDLINE_AGENT must be claude, codex, or agy/);
   assert.equal(parse('', { REDLINE_MODEL: ' opus ' }).model, 'opus');
   assert.equal(parse('--model sonnet', { REDLINE_MODEL: 'opus' }).model, 'sonnet');
 });

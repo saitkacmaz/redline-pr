@@ -7,7 +7,7 @@ import type { CommitListResponse, PrListResponse, SyncResult } from '../shared/t
 import { api, boot, childEnv, events, fakeGh, fakeGhWithPr, rawPost, ready, runCli, settled } from './cli-harness.js';
 import { request } from 'node:http';
 import type { PostedReply } from '../shared/types.js';
-import { changedPaths, fakeClaude, fakeCodex, git, installBin, isolatedPath, makeRepo, prependPath, readCalls, snapshot, tempDir } from './helpers.js';
+import { changedPaths, fakeAgy, fakeClaude, fakeCodex, git, installBin, isolatedPath, makeRepo, prependPath, readCalls, snapshot, tempDir } from './helpers.js';
 
 const SPEC = {
   sections: [
@@ -665,7 +665,7 @@ test('with only codex installed, redline uses it, read-only, leaving its schema 
   try {
     const { doc, session } = await ready(r);
     assert.equal(session.activeAgent, 'codex');
-    assert.deepEqual(session.providers, { claude: { installed: false, loggedIn: false }, codex: { installed: true, loggedIn: true } });
+    assert.deepEqual(session.providers, { claude: { installed: false, loggedIn: false }, codex: { installed: true, loggedIn: true }, agy: { installed: false, loggedIn: false } });
     assert.equal(doc.sections[0]?.clauses[0]?.originalText, SPEC.sections[0]!.clauses[0]!.text);
     assert.match(r.output(), /agent → Codex/);
 
@@ -733,6 +733,86 @@ test('Sync with Codex runs in the repo with workspace-write, streams its steps, 
   }
 });
 
+test('with only agy ready, plain redline uses it: read-only permissions, from outside the repo, the prompt on stdin', async () => {
+  const repo = makeRepo();
+  const { binDir, logFile } = fakeAgy(SPEC);
+  const before = snapshot(repo);
+  const r = await boot([], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: isolatedPath(binDir) } });
+  try {
+    const { doc, session } = await ready(r);
+    assert.equal(session.activeAgent, 'agy');
+    assert.deepEqual(session.providers.agy, { installed: true, loggedIn: true });
+    assert.equal(doc.sections[0]?.clauses[0]?.originalText, SPEC.sections[0]!.clauses[0]!.text);
+    assert.match(r.output(), /agent → Antigravity/);
+
+    const [spec] = readCalls(logFile);
+    assert.ok(spec);
+    assert.equal(after(spec.args, '--add-dir'), repo);
+    assert.equal(after(spec.args, '--input-format'), 'stream-json');
+    assert.ok(spec.args.includes('--disable-slash-commands'));
+    assert.equal(spec.args.includes('-p'), false, 'the diff never goes on the command line');
+    const settings = JSON.parse(after(spec.args, '--settings')!) as { permissions: { allow: string[]; deny: string[] } };
+    assert.deepEqual(settings.permissions.allow, [`read_file(${repo})`]);
+    for (const rule of ['command(*)', 'write_file(*)', 'mcp(*)', 'read_url(*)', 'execute_url(*)']) assert.ok(settings.permissions.deny.includes(rule), rule);
+    assert.ok(!isInside(spec.cwd, repo), 'agy starts outside the repo');
+    assert.equal(existsSync(spec.cwd), false, 'its scratch dir is gone afterwards');
+    assert.match(spec.input, /You reverse-engineer a code diff/);
+    assert.match(spec.input, /Shell commands are turned off in this session/);
+  } finally {
+    await r.stop();
+  }
+  assert.deepEqual(changedPaths(before, snapshot(repo)), [], 'loading with agy left every byte of the repo, .git included, alone');
+});
+
+test('`redline agy` picks it over a ready Claude, and its Sync runs in the repo in agy’s own mode and names the conversation to resume', async () => {
+  const repo = makeRepo();
+  const claude = fakeClaude(SPEC);
+  const { logFile } = fakeAgy(SPEC, { binDir: claude.binDir });
+  const r = await boot(['agy'], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: isolatedPath(claude.binDir) } });
+  try {
+    const { doc, session } = await ready(r);
+    assert.equal(session.activeAgent, 'agy');
+    const clause = doc.sections[0]!.clauses[0]!;
+    const edited = { ...doc, sections: [{ ...doc.sections[0]!, clauses: [{ ...clause, currentText: 'If adding throws, `add` rethrows.' }] }] };
+    const before = snapshot(repo);
+    let result: SyncResult | undefined;
+    const seen = await events(r, async () => {
+      result = await api<SyncResult>(r, '/api/sync', { doc: edited, mode: 'run', agent: 'agy' });
+    });
+    assert.ok(result);
+    assert.equal(result.ok, true, result.summary);
+    assert.deepEqual(changedPaths(before, snapshot(repo)), ['src/app.js'], 'only the edit lands in the repo');
+    assert.equal(result.agent?.name, 'agy');
+    assert.equal(result.agent?.output, 'Change 1: edited src/app.js');
+    assert.equal(result.agent?.resume, `cd ${repo} && agy --conversation fake-conversation-1`);
+
+    const sync = readCalls(logFile).at(-1)!;
+    assert.equal(sync.cwd, repo);
+    assert.equal(sync.args.includes('--mode'), false, 'agy’s own default mode, as if the user ran it');
+    assert.equal(sync.args.includes('--json-schema'), false);
+    assert.match(sync.input, /REQUIRED behavior: If adding throws, `add` rethrows\./);
+    const steps = seen.flatMap((e) => (e.type === 'activity' && e.activity.kind === 'sync' ? [e.activity.step] : []));
+    assert.ok(steps.includes('Editing src/app.js'), steps.join(' | '));
+    assert.equal(readCalls(claude.logFile).length, 0, 'Claude was never run');
+  } finally {
+    await r.stop();
+  }
+});
+
+test('an agy error result shows its own sentence in the page and writes nothing to the repo', async () => {
+  const repo = makeRepo();
+  const { binDir } = fakeAgy(SPEC, { failSpec: 'You have exhausted your quota on this model.' });
+  const before = snapshot(repo);
+  const r = await boot(['agy'], { cwd: repo, env: { XDG_CACHE_HOME: tempDir('cache'), PATH: isolatedPath(binDir) } });
+  try {
+    const { view } = await settled(r);
+    assert.deepEqual(view, { status: 'error', message: 'agy could not generate the spec: You have exhausted your quota on this model.' });
+  } finally {
+    await r.stop();
+  }
+  assert.deepEqual(changedPaths(before, snapshot(repo)), []);
+});
+
 test('a Codex API error shows its own sentence in the page and writes nothing to the repo', async () => {
   const repo = makeRepo();
   const { binDir } = fakeCodex(SPEC, { failSpec: "The 'gpt-x' model is not supported when using Codex with a ChatGPT account." });
@@ -773,7 +853,7 @@ test('with neither agent ready, or asking for one that is not, redline exits wit
   const repo = makeRepo();
   const none = await runCli(['--no-open'], { cwd: repo, env: { PATH: isolatedPath() } });
   assert.equal(none.code, 1);
-  assert.match(none.out, /No logged-in agent found\. Log in to Claude Code \("claude auth login"\) or the Codex CLI \("codex login"\)/);
+  assert.match(none.out, /No logged-in agent found\. Log in to Claude Code \("claude auth login"\), the Codex CLI \("codex login"\), or the Antigravity CLI/);
   assert.doesNotMatch(none.out, /at .*\.js:\d+/, 'no stack trace');
 
   const loggedOut = fakeClaude(SPEC, { loggedIn: false });
@@ -788,7 +868,7 @@ test('with neither agent ready, or asking for one that is not, redline exits wit
   const missing = await runCli(['codex', '--no-open'], { cwd: repo, env: { PATH: isolatedPath(binDir) } });
   assert.match(missing.out, /Codex CLI is not installed/);
   const unknown = await runCli(['--no-open'], { cwd: repo, env: { PATH: isolatedPath(binDir), REDLINE_AGENT: 'gemini' } });
-  assert.match(unknown.out, /REDLINE_AGENT must be claude or codex/);
+  assert.match(unknown.out, /REDLINE_AGENT must be claude, codex, or agy/);
 });
 
 test('Claude logged out falls back to Codex without a word; `redline claude` then says how to log in', async () => {
@@ -821,7 +901,7 @@ test('with both ready: Claude by default, `redline codex 7`-style positionals pi
   try {
     const { doc, session } = await ready(r);
     assert.equal(session.activeAgent, 'claude');
-    assert.deepEqual(session.providers, { claude: { installed: true, loggedIn: true }, codex: { installed: true, loggedIn: true } });
+    assert.deepEqual(session.providers, { claude: { installed: true, loggedIn: true }, codex: { installed: true, loggedIn: true }, agy: { installed: false, loggedIn: false } });
     assert.equal(session.model, 'opus');
     assert.equal(after(readCalls(claude.logFile)[0]!.args, '--model'), 'opus');
     assert.equal(codexCalls(codex.logFile).length, 0);

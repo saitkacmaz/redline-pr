@@ -76,12 +76,12 @@ export interface CommitSelection {
 /* ---- API contract (server <-> web) ---- */
 
 /** The local coding-agent CLIs redline can drive. */
-export const AGENT_NAMES = ['claude', 'codex'] as const;
+export const AGENT_NAMES = ['claude', 'codex', 'agy'] as const;
 export type AgentName = (typeof AGENT_NAMES)[number];
 /** The product, for sentences. */
-export const AGENT_LABEL: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex' };
+export const AGENT_LABEL: Record<AgentName, string> = { claude: 'Claude Code', codex: 'Codex', agy: 'Antigravity' };
 /** For the Run button and the switch: "Run with Claude". */
-export const AGENT_SHORT: Record<AgentName, string> = { claude: 'Claude', codex: 'Codex' };
+export const AGENT_SHORT: Record<AgentName, string> = { claude: 'Claude', codex: 'Codex', agy: 'Antigravity' };
 
 /** Whether an agent CLI can run here: on PATH, and logged in with its own login. */
 export interface ProviderStatus {

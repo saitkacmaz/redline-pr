@@ -192,6 +192,60 @@ process.stdin.on('end', () => {
 }
 
 /**
+ * A fake `agy` on PATH that speaks `--output-format stream-json` and reads its prompt as a
+ * stream-json message on stdin, logging each call to `logFile` like fakeClaude. `agy models`
+ * is its login check. Spec calls (with --json-schema) "read" src/app.js and return
+ * `specJson` as structured_output; sync calls edit src/app.js. `failSpec` fails the way agy
+ * reports an error result.
+ */
+export function fakeAgy(specJson: unknown, opts: { failSpec?: string; syncDelayMs?: number; loggedIn?: boolean; binDir?: string } = {}): { binDir: string; logFile: string } {
+  const binDir = opts.binDir ?? tempDir('bin');
+  const logFile = join(binDir, 'agy-calls.jsonl');
+  const loggedIn = opts.loggedIn !== false;
+  const script = `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+const args = process.argv.slice(2);
+if (args[0] === 'models') {
+  if (${loggedIn}) { process.stdout.write('fake-model\\tFake Model\\n'); process.exit(0); }
+  process.stderr.write('Error: Please sign in to view available models.\\n');
+  process.exit(1);
+}
+const out = (event) => process.stdout.write(JSON.stringify(event) + '\\n');
+const id = 'fake-conversation-1';
+const step = (i, state, extra) => out({ event: 'step_update', step_update: { conversation_id: id, step_index: i, state, ...extra } });
+let raw = '';
+process.stdin.on('data', (d) => (raw += d));
+process.stdin.on('end', () => {
+  const input = JSON.parse(raw.trim().split('\\n')[0]).message.content;
+  fs.appendFileSync(${JSON.stringify(logFile)}, JSON.stringify({ args, cwd: process.cwd(), input }) + '\\n');
+  out({ event: 'init', conversation_id: id, init: { cwd: process.cwd() } });
+  if (args.includes('--json-schema')) {
+    ${opts.failSpec ? `out({ event: 'result', result: { conversation_id: id, status: 'ERROR', response: '', error: ${JSON.stringify(opts.failSpec)}, finished_reason: 'error' } }); process.exit(3);` : ''}
+    const repo = args[args.indexOf('--add-dir') + 1];
+    step(1, 'DONE', { step_type: 'agent_response', text_delta: 'I will read src/app.js first.' });
+    const tool = { name: 'read_file', parameters: { Path: path.join(repo, 'src/app.js') } };
+    step(2, 'ACTIVE', { step_type: 'tool', tool_name: 'read_file', tool_info: tool });
+    step(2, 'DONE', { step_type: 'tool', tool_name: 'read_file', tool_info: tool });
+    out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: '', structured_output: ${JSON.stringify(specJson)} } });
+  } else {
+    const file = path.join(process.cwd(), 'src/app.js');
+    const tool = { name: 'replace_file_content', parameters: { TargetFile: file } };
+    step(1, 'ACTIVE', { step_type: 'tool', tool_name: 'replace_file_content', tool_info: tool });
+    setTimeout(() => {
+      fs.appendFileSync(file, '// edited by fake agy\\n');
+      step(1, 'DONE', { step_type: 'tool', tool_name: 'replace_file_content', tool_info: tool });
+      step(2, 'DONE', { step_type: 'agent_response', text_delta: 'Change 1: edited src/app.js' });
+      out({ event: 'result', result: { conversation_id: id, status: 'SUCCESS', response: 'Change 1: edited src/app.js' } });
+    }, ${opts.syncDelayMs ?? 0});
+  }
+});
+`;
+  installBin(binDir, 'agy', script);
+  return { binDir, logFile };
+}
+
+/**
  * A directory with git (and node, for a fake's `#!/usr/bin/env node`) and nothing else. On
  * Windows, where symlinks need admin rights, it's git's own directory instead: Git for
  * Windows keeps only its own tools there.

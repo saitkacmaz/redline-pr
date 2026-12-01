@@ -21,16 +21,18 @@ import { Workspace } from '../server/workspace.js';
 const HELP = `redline-pr — read your PR as a behavioral spec, redline it, sync it back.
 
 Usage
-  redline [claude|codex] [<pr>] [options]   (also installed as redline-pr)
+  redline [claude|codex|agy] [<pr>] [options]   (also installed as redline-pr)
 
   redline           the current branch's PR, or its local diff if it has none
   redline 14        PR #14 (same as --pr 14)
-  redline codex     write the spec with Codex (default: Claude Code if logged in, else Codex)
+  redline codex     write the spec with Codex (default: Claude Code if logged in, else Codex,
+                    else Antigravity)
+  redline agy       write the spec with the Antigravity CLI
   redline codex 14  both, in any order
 
 Options
-  --agent <name>    Same as the claude / codex positional
-  --model <name>    Model for that agent (claude --model / codex -m; default: its own)
+  --agent <name>    Same as the claude / codex / agy positional
+  --model <name>    Model for that agent (claude --model / codex -m / agy --model; default: its own)
   --base <branch>   Base branch to diff against (default: PR base, origin/HEAD, main, master, develop)
   --pr <number>     GitHub PR number (default: the PR for the current branch)
   --demo            Load a pre-baked PR; no repo, gh, or agent login needed
@@ -40,7 +42,7 @@ Options
   -v, --version     Print the version
   -h, --help        Show this help
 
-The spec is written by your local \`claude\` or \`codex\` CLI using your existing login.
+The spec is written by your local \`claude\`, \`codex\`, or \`agy\` CLI using your existing login.
 No API key is needed.
 
 Environment
@@ -48,6 +50,7 @@ Environment
   REDLINE_MODEL         Same as --model
   REDLINE_CLAUDE_FLAGS  Flags for claude -p on Sync (default: --permission-mode acceptEdits)
   REDLINE_CODEX_FLAGS   Flags for codex exec on Sync (default: --sandbox workspace-write)
+  REDLINE_AGY_FLAGS     Flags for agy on Sync (default: none, agy's own default mode)
   XDG_CACHE_HOME        Artifacts go to $XDG_CACHE_HOME/redline-pr/<sha256 of repo path>/
                         (default ~/.cache, or %LOCALAPPDATA% on Windows).
                         Nothing is ever written inside the repo.
@@ -113,9 +116,10 @@ function listen(fetch: Parameters<typeof serve>[0]['fetch'], port: number, fallb
 
 function describeError(err: unknown): string {
   const message = err instanceof Error ? err.message : String(err);
-  const missing = /`(claude|codex)` is not installed/.exec(message)?.[1];
+  const missing = /`(claude|codex|agy)` is not installed/.exec(message)?.[1];
   if (missing === 'claude') return 'The claude CLI was not found on PATH. Install Claude Code (https://claude.com/claude-code) and log in, or try --demo.';
   if (missing === 'codex') return 'The codex CLI was not found on PATH. Install it (https://developers.openai.com/codex/cli) and run `codex login`, or try --demo.';
+  if (missing === 'agy') return 'The agy CLI was not found on PATH. Install the Antigravity CLI and run `agy` once to sign in, or try --demo.';
   return message;
 }
 

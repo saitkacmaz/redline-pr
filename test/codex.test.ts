@@ -153,9 +153,9 @@ test('Codex failures read as one sentence, with the login hint only when it appl
 
 /* ---- Which agent runs ---- */
 
-const st = (claude: string, codex: string): ProviderStatuses => {
+const st = (claude: string, codex: string, agy = 'missing'): ProviderStatuses => {
   const one = (v: string) => ({ installed: v !== 'missing', loggedIn: v === 'ready' });
-  return { claude: one(claude), codex: one(codex) };
+  return { claude: one(claude), codex: one(codex), agy: one(agy) };
 };
 
 test('plain `redline` prefers Claude Code when it is installed and logged in', () => {
@@ -168,11 +168,20 @@ test('plain `redline` falls back to Codex, without comment, when Claude is missi
   assert.equal(chooseAgent(undefined, st('missing', 'ready')), 'codex');
 });
 
+test('plain `redline` falls back to Antigravity only when neither Claude nor Codex is ready', () => {
+  assert.equal(chooseAgent(undefined, st('missing', 'loggedout', 'ready')), 'agy');
+  assert.equal(chooseAgent(undefined, st('missing', 'ready', 'ready')), 'codex');
+  assert.equal(chooseAgent(undefined, st('ready', 'ready', 'ready')), 'claude');
+  assert.equal(chooseAgent('agy', st('ready', 'ready', 'ready')), 'agy');
+  assert.throws(() => chooseAgent('agy', st('ready', 'ready', 'loggedout')), (err: Error) => err.message === 'Antigravity CLI is not signed in. Run "agy" once to sign in, and try again.');
+  assert.throws(() => chooseAgent('agy', st('ready', 'ready', 'missing')), /^Error: Antigravity CLI is not installed\./);
+});
+
 test('neither agent ready: one line on how to log in to either; the demo needs none', () => {
   for (const s of [st('missing', 'missing'), st('loggedout', 'loggedout'), st('missing', 'loggedout')]) {
     assert.throws(() => chooseAgent(undefined, s), (err: Error) => err.message === NO_AGENT);
   }
-  assert.match(NO_AGENT, /"claude auth login".*"codex login"/);
+  assert.match(NO_AGENT, /"claude auth login".*"codex login".*"agy"/);
   assert.equal(chooseAgent(undefined, st('missing', 'missing'), true), 'claude');
 });
 
@@ -204,7 +213,11 @@ test('status checks the binary and the login together, and never logs in when th
   const saved = process.env.PATH;
   process.env.PATH = process.platform === 'win32' ? bin : `${bin}:/usr/bin:/bin`;
   try {
-    assert.deepEqual(await detectProviders(), { claude: { installed: false, loggedIn: false }, codex: { installed: true, loggedIn: false } });
+    assert.deepEqual(await detectProviders(), {
+      claude: { installed: false, loggedIn: false },
+      codex: { installed: true, loggedIn: false },
+      agy: { installed: false, loggedIn: false },
+    });
   } finally {
     process.env.PATH = saved;
   }

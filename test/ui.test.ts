@@ -147,7 +147,7 @@ describe('editing in the browser (demo)', { skip: chromePath ? false : 'no Chrom
     );
   });
 
-  test('Sync offers Run with Claude (solid) and Run with Codex (outline); a click locks both at once', async () => {
+  test('Sync offers Run with Claude (solid), Codex and Antigravity (outline); a click locks them all at once', async () => {
     await fresh();
     await page.clickEl(sentence('always returns HTTP 200'));
     await page.waitFor(TEXTBOX);
@@ -155,13 +155,14 @@ describe('editing in the browser (demo)', { skip: chromePath ? false : 'no Chrom
     await page.key('Enter');
     await page.clickEl(`[...document.querySelectorAll('header button')].find((b) => b.textContent === 'Sync')`);
     const RUNS = `[...document.querySelectorAll('[data-view=sync] button[data-agent]')]`;
-    await page.waitFor(`${RUNS}.length === 2 && ${RUNS}.every((b) => !b.disabled)`);
-    assert.equal(await page.eval<string>(`${RUNS}.map((b) => b.textContent).join(' | ')`), 'Run with Claude | Run with Codex');
+    await page.waitFor(`${RUNS}.length === 3 && ${RUNS}.every((b) => !b.disabled)`);
+    assert.equal(await page.eval<string>(`${RUNS}.map((b) => b.textContent).join(' | ')`), 'Run with Claude | Run with Codex | Run with Antigravity');
     const look = `${RUNS}.map((b) => { const c = getComputedStyle(b); return [c.backgroundColor, c.color, c.borderTopColor, c.borderTopWidth, c.boxShadow].join(' '); })`;
-    const [claude, codex] = await page.eval<string[]>(look);
+    const [claude, codex, agy] = await page.eval<string[]>(look);
     assert.match(claude ?? '', /^rgb\(20, 20, 19\) rgb\(252, 252, 251\) .* none$/, 'primary: flat ink, paper text, no shadow');
     assert.equal(codex, 'rgb(252, 252, 251) rgb(20, 20, 19) rgb(212, 212, 208) 1px none', 'secondary: paper, ink text, 1px #D4D4D0 outline');
-    assert.equal(await page.eval<boolean>(`${RUNS}.every((b) => !b.title && !b.querySelector('svg, img'))`), true, 'no titles or icons when both are usable');
+    assert.equal(agy, codex, 'every other agent looks the same');
+    assert.equal(await page.eval<boolean>(`${RUNS}.every((b) => !b.title && !b.querySelector('svg, img'))`), true, 'no titles or icons when all are usable');
     assert.equal(
       await page.eval<string>(`[...document.querySelectorAll('[data-view=sync] button')].find((b) => b.textContent === 'Copy spec diff').className.includes('border')`),
       false,
@@ -169,11 +170,11 @@ describe('editing in the browser (demo)', { skip: chromePath ? false : 'no Chrom
     );
 
     // Two clicks in the same instant (before React can re-render): the second is ignored, so
-    // only Codex starts; once React has applied the click, both buttons are off.
+    // only Codex starts; once React has applied the click, every Run is off.
     const afterClick = await page.eval<string>(
       `(async () => { const runs = ${RUNS}; runs[1].click(); runs[0].click(); await new Promise((r) => setTimeout(r, 0)); return ${RUNS}.map((b) => b.textContent + ':' + b.disabled).join(' | '); })()`,
     );
-    assert.equal(afterClick, 'Run with Claude:true | Running Codex…:true');
+    assert.equal(afterClick, 'Run with Claude:true | Running Codex…:true | Run with Antigravity:true');
     await page.waitFor(`document.querySelector('[data-view=sync]').innerText.includes('instead of running Codex')`);
 
     const reanalyze = `[...document.querySelectorAll('[data-view=sync] button')].find((b) => b.textContent === 'Re-analyze diff')`;

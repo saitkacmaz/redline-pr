@@ -173,20 +173,24 @@ export function SyncView(props: Props) {
     session.demo || session.dryRun || (session.providers[a].installed && session.providers[a].loggedIn);
   const why = (a: AgentName): string | undefined =>
     usable(a) ? undefined : `${AGENT_SHORT[a]} CLI not ${session.providers[a].installed ? 'logged in' : 'installed'}`;
-  // The launch agent first and solid; the other beside it.
+  // The launch agent first and solid; the others beside it.
   const order = [session.activeAgent, ...AGENT_NAMES.filter((a) => a !== session.activeAgent)];
   const ready = order.filter(usable);
+  // Claude Code's Sync only edits; the others can run commands too.
+  const runners = ready.filter((a) => a !== 'claude').map((a) => AGENT_LABEL[a]);
   const runNote = runBlocked
     ? runBlocked
     : session.demo
     ? 'Demo: Run writes the plan to sync-plan.md in redline’s cache instead of running an agent.'
     : session.dryRun
       ? 'Dry run: Run writes the plan to sync-plan.md in redline’s cache instead of running an agent.'
-      : ready.length === 2
-        ? `Either agent edits files in ${session.repo} without asking; Codex can also run commands there, inside its sandbox. They’re told not to commit or push.`
+      : ready.length > 1
+        ? `Each agent edits files in ${session.repo} without asking${runners.length ? `; ${runners.join(' and ')} can also run commands there` : ''}. They’re told not to commit or push.`
         : ready[0] === 'codex'
           ? `Codex edits files and can run commands in ${session.repo}, inside its workspace-write sandbox. It’s told not to commit or push.`
-          : `Claude Code edits files in ${session.repo} without asking before each change. Nothing is committed or pushed.`;
+          : ready[0] === 'agy'
+            ? `Antigravity edits files in ${session.repo} and runs the commands its own safety checks allow, as if you ran agy there. It’s told not to commit or push.`
+            : `Claude Code edits files in ${session.repo} without asking before each change. Nothing is committed or pushed.`;
   const postOff = session.demo
     ? 'Posting is off in the demo.'
     : session.dryRun
