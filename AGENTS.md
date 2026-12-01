@@ -97,7 +97,7 @@ Don't add colors. Tints of `ink` (such as `bg-ink/[0.04]` for hover) are the onl
    - Only an explicit **Run** in the Sync view may edit files (through Claude Code, Codex, or Antigravity). Only an explicit **Post replies** may write to GitHub, and only the replies the human wrote, once each.
 3. **Subscription-first.**
    - All model calls go through a local agent CLI and the user's existing login: `claude -p` (Claude Code), `codex exec` (Codex, ChatGPT login), or `agy` (Antigravity, Google login).
-   - Never use `--bare`, `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`. Never call a model API directly, and never add an API-key path or an `anthropic`/`openai` SDK dependency.
+   - Never use `--bare`, `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY` or `GOOGLE_API_KEY`. Never call a model API directly, and never add an API-key path or an `anthropic`/`openai`/`@google/genai` SDK dependency.
    - Agents live behind `AgentProvider` in `server/providers/`. A provider only spawns its CLI and parses its stream. Spec validation, caching, and measuring what changed in the repo stay shared, so every agent is held to the same rules. A new agent gets a provider, not special cases elsewhere.
    - **Claude spec writer:** `--tools Read,Grep,Glob`, `--setting-sources ""`, hooks disabled, `--strict-mcp-config`, no session persistence.
    - **Codex spec writer:** `--sandbox read-only`, `--ignore-user-config`, `--ignore-rules`, `--ephemeral`.
